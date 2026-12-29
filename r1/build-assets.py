@@ -44,27 +44,33 @@ with tempfile.TemporaryDirectory() as d:
             return path,{'bytes':size,'sha256':digest}
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: out=dict(ex.map(download,files))
         manifest[repo]={'revision':rev,'files':out}
-    # Package's own browser distributions are pinned (not remote imports from clients).
-    packed=subprocess.check_output(['npm','pack','@huggingface/transformers@3.8.1','--ignore-scripts','--json'],cwd=tmp,text=True)
-    pack_name=json.loads(packed)[0]['filename']
-    subprocess.run(['tar','-xzf',str(tmp/pack_name),'-C',str(tmp)],check=True)
-    dist=tmp/'package'/'dist'
-    assert (dist/'transformers.web.min.js').is_file(), 'Expected pinned browser distribution missing'
+    # Bundle the browser entry with all NPM dependencies; the raw web distribution
+    # can contain bare specifiers such as onnxruntime-common, which browsers cannot resolve.
+    (tmp/'package.json').write_text('{"name":"linguadesk-r1-static-runtime","private":true,"type":"module"}')
+    subprocess.run(['npm','install','--ignore-scripts','--no-audit','--no-fund','--save-exact','@huggingface/transformers@3.8.1','esbuild@0.25.12'],cwd=tmp,check=True)
+    package=tmp/'node_modules'/'@huggingface'/'transformers'
+    dist=package/'dist'; entry=dist/'transformers.web.min.js'
+    assert entry.is_file(), 'Expected pinned browser distribution missing'
     for f in dist.iterdir():
-        if f.is_file() and f.suffix in ('.js','.mjs','.wasm') and ('transformers' not in f.name or f.name=='transformers.web.min.js'):
+        if f.is_file() and f.name.startswith('ort-') and f.suffix in ('.wasm','.mjs','.js'):
             shutil.copyfile(f,runtime/f.name)
-    if not list(runtime.glob('*.wasm')):
-        package=json.loads((tmp/'package'/'package.json').read_text())
-        version=package['dependencies']['onnxruntime-web']
-        assert re.fullmatch(r'[0-9][A-Za-z0-9.+-]*',version),version
-        packed_ort=subprocess.check_output(['npm','pack','onnxruntime-web@'+version,'--ignore-scripts','--json'],cwd=tmp,text=True)
-        ort_dir=tmp/'ort';ort_dir.mkdir()
-        subprocess.run(['tar','-xzf',str(tmp/json.loads(packed_ort)[0]['filename']),'-C',str(ort_dir)],check=True)
-        for f in (ort_dir/'package'/'dist').iterdir():
-            if f.is_file() and f.name.startswith('ort-wasm') and f.suffix in ('.wasm','.mjs','.js'):shutil.copyfile(f,runtime/f.name)
+    ort=tmp/'node_modules'/'onnxruntime-web'/'dist'
+    if ort.is_dir():
+        for f in ort.iterdir():
+            if f.is_file() and f.name.startswith('ort-wasm') and f.suffix in ('.wasm','.mjs','.js') and not (runtime/f.name).exists():
+                shutil.copyfile(f,runtime/f.name)
     assert list(runtime.glob('*.wasm')), 'Runtime WASM missing'
-    for f in (tmp/'package').iterdir():
+    subprocess.run([str(tmp/'node_modules'/'.bin'/'esbuild'),str(entry),'--bundle','--format=esm','--platform=browser','--target=es2022','--minify','--metafile='+str(tmp/'bundle-meta.json'),'--outfile='+str(runtime/'transformers.web.min.js')],cwd=tmp,check=True)
+    bundle_meta=json.loads((tmp/'bundle-meta.json').read_text())
+    for output in bundle_meta['outputs'].values():
+        assert not [x for x in output.get('imports',[]) if x.get('external') and not x['path'].startswith(('./','../'))], output.get('imports')
+    for f in package.iterdir():
         if f.is_file() and (f.name.upper().startswith('LICENSE') or f.name.upper().startswith('NOTICE')):shutil.copyfile(f,runtime/f.name)
+    for pkg_name in ('onnxruntime-web','onnxruntime-common'):
+        pkg=tmp/'node_modules'/pkg_name
+        if pkg.exists():
+            for f in pkg.iterdir():
+                if f.is_file() and f.name.upper().startswith(('LICENSE','NOTICE')):shutil.copyfile(f,runtime/(pkg_name+'-'+f.name))
     # Apache license and attribution for upstream translations/Whisper.
     curl('https://www.apache.org/licenses/LICENSE-2.0.txt',models/'LICENSE-APACHE-2.0.txt')
     (models/'ATTRIBUTION.txt').write_text('ONNX conversions / Xenova: https://huggingface.co/Xenova\nTranslation models: Helsinki-NLP/opus-mt-en-zh and opus-mt-zh-en; see https://huggingface.co/Helsinki-NLP/opus-mt-en-zh and https://huggingface.co/Helsinki-NLP/opus-mt-zh-en (Apache-2.0; original dataset attribution as documented by upstream).\nWhisper tiny: OpenAI, Xenova ONNX conversion (Apache-2.0 model card).\nUnmodified public model binaries at revisions in asset-manifest.json.\n')
