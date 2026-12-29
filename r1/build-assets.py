@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as d:
     bundle_meta=json.loads((tmp/'bundle-meta.json').read_text())
     for output in bundle_meta['outputs'].values():
         assert not [x for x in output.get('imports',[]) if x.get('external') and not x['path'].startswith(('./','../'))], output.get('imports')
+    shutil.copyfile(runtime/'transformers.web.min.js',runtime/'transformers.r1b.mjs')
     for f in package.iterdir():
         if f.is_file() and (f.name.upper().startswith('LICENSE') or f.name.upper().startswith('NOTICE')):shutil.copyfile(f,runtime/f.name)
     for pkg_name in ('onnxruntime-web','onnxruntime-common'):
