@@ -1,4 +1,4 @@
-name: Deploy V1.3 iPhone QA to GitHub Pages
+name: Deploy V1.3 iPhone QA and R1 candidate
 on:
   push:
     branches: [main]
@@ -11,17 +11,32 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 18
     steps:
-      - name: Check out exact QA package
+      - name: Check out immutable QA and R1 candidate
         uses: actions/checkout@v4
-      - name: Verify and expand immutable test package
+      - name: Verify original root and isolated repair package
         run: |
           echo 'd9ab9b2c7bc9143afbfdf96903fe92cad54b8ad29763c112c2cdd9022918c135  LinguaDesk_V1.3_GitHubPages_QA.zip' | sha256sum -c -
+          echo '71fdf9d8fb80507516724a872e7c19afcbf96cd53af98c07203f73b2402a30a3  LinguaDesk_V1.3_R1_QA.zip' | sha256sum -c -
           mkdir -p _site
           unzip -q LinguaDesk_V1.3_GitHubPages_QA.zip -d _site
           test -f _site/index.html
           test -f _site/.nojekyll
           test "$(find _site -type f | wc -l)" -eq 206
+          mkdir -p _site/repair
+          unzip -q LinguaDesk_V1.3_R1_QA.zip -d _site/repair
+          test "$(find _site/repair -type f | wc -l)" -eq 206
+      - name: Fetch pinned public models and same-origin runtime for R1 only
+        run: python3 r1/build-assets.py _site/repair
+      - name: Verify candidate assets and full Pages quota
+        run: |
+          test -s _site/repair/models/Xenova/opus-mt-en-zh/config.json
+          test -s _site/repair/models/Xenova/opus-mt-zh-en/config.json
+          test -s _site/repair/models/Xenova/whisper-tiny/config.json
+          test -s _site/repair/runtime/transformers.web.min.js
+          test -s _site/repair/asset-manifest.json
+          test "$(du -sb _site | cut -f1)" -lt 950000000
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages test artifact
